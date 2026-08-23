@@ -49,13 +49,32 @@ class ReminderCommands:
             yield event.plain_result("当前没有设置任何提醒或任务。")
             return
             
+        # 查询每个条目的下次触发时间（来自 APScheduler job）
+        next_times = self._collect_next_run_times(reminders)
+            
         # 直接使用 ListGenerator 生成列表字符串，不再调用 LLM
-        list_str = ListGenerator.generate_list_string(reminders)
+        list_str = ListGenerator.generate_list_string(reminders, next_times)
         
         # 添加删除提示
         list_str += "\n\n使用 /rmd rm <序号> 删除提醒、任务或指令任务"
         
         yield event.plain_result(list_str)
+
+    def _collect_next_run_times(self, reminders) -> dict:
+        """收集每个条目的下次触发时间（1-based 序号 → 时间字符串或 None）"""
+        next_times = {}
+        for idx, r in enumerate(reminders, start=1):
+            nxt = None
+            job_id = r.get("job_id")
+            if job_id:
+                try:
+                    job = self.scheduler_manager.scheduler.get_job(job_id)
+                    if job and job.next_run_time:
+                        nxt = job.next_run_time.strftime("%Y-%m-%d %H:%M")
+                except Exception:
+                    pass
+            next_times[idx] = nxt
+        return next_times
 
     @check_permission
     async def remove_reminder(self, event: AstrMessageEvent, index: int):
@@ -261,6 +280,9 @@ class ReminderCommands:
    - weekly: 每周重复
    - monthly: 每月重复
    - yearly: 每年重复
+   - monthly_nth_4_sat: 每月第4个周六（n可换1-5，sat可换mon/tue/wed/thu/fri/sat/sun）
+   - monthly_last: 每月最后一天
+   注：每月固定日期（如每月31号）在当月不存在该日期的月份会自动跳过（如2月）
 
 8. 节假日类型：
    - workday: 仅工作日触发（法定节假日不触发）
@@ -528,6 +550,9 @@ class ReminderCommands:
    - weekly: 每周重复
    - monthly: 每月重复
    - yearly: 每年重复
+   - monthly_nth_4_sat: 每月第4个周六（n可换1-5，sat可换mon/tue/wed/thu/fri/sat/sun）
+   - monthly_last: 每月最后一天
+   注：每月固定日期（如每月31号）在当月不存在该日期的月份会自动跳过（如2月）
 
 9. 节假日类型：
    - workday: 仅工作日触发（法定节假日不触发）
@@ -578,8 +603,11 @@ class ReminderCommands:
             yield event.plain_result(f"群聊 {group_id} 中没有设置任何提醒或任务。")
             return
             
+        # 查询每个条目的下次触发时间（来自 APScheduler job）
+        next_times = self._collect_next_run_times(reminders)
+            
         # 直接使用 ListGenerator 生成列表字符串，不再调用 LLM
-        list_str = ListGenerator.generate_list_string(reminders)
+        list_str = ListGenerator.generate_list_string(reminders, next_times)
         
         # 添加删除提示
         list_str += f"\n\n使用 /rmdg rm {group_id} <序号> 删除提醒、任务或指令任务"

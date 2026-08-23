@@ -15,21 +15,6 @@ def parse_datetime_for_llm(datetime_str: str) -> str:
         # 尝试直接解析标准格式：YYYY-MM-DD HH:MM
         try:
             dt = datetime.datetime.strptime(datetime_str, "%Y-%m-%d %H:%M")
-            
-            # 检查时间是否在过去（如果是过去时间，AI可能设置错了时间）
-            now = datetime.datetime.now()
-            if dt < now:
-                # 如果是过去的时间，我们假设AI想要设置明天的同一时间
-                # 或者如果是当年但过去的日期，调整为明年
-                if dt.date() < now.date():
-                    if dt.year == now.year:
-                        # 同年但过去的日期，调整为明年
-                        dt = dt.replace(year=now.year + 1)
-                    # 如果年份本身就是过去的，保持不变，可能AI故意设置历史时间
-                logger.info(f"时间调整: 原时间 '{datetime_str}' 在过去，调整为 '{dt.strftime('%Y-%m-%d %H:%M')}'")
-            
-            logger.info(f"LLM时间解析成功: '{datetime_str}' -> {dt.strftime('%Y-%m-%d %H:%M')}")
-            return dt.strftime("%Y-%m-%d %H:%M")
         except ValueError:
             # 如果标准格式失败，尝试其他常见格式
             formats = [
@@ -48,6 +33,24 @@ def parse_datetime_for_llm(datetime_str: str) -> str:
             
             # 所有格式都失败
             raise ValueError(f"无法解析时间格式: {datetime_str}，请使用 YYYY-MM-DD HH:MM 格式")
+        
+        # 标准格式解析成功，检查时间是否在过去（如果是过去时间，AI可能设置错了时间）
+        now = datetime.datetime.now()
+        if dt < now:
+            if dt.date() == now.date():
+                # 今天但时间已过，假设AI想要设置明天的同一时间
+                dt += datetime.timedelta(days=1)
+                logger.info(f"时间调整: 原时间 '{datetime_str}' 在今天已过，调整为明天 '{dt.strftime('%Y-%m-%d %H:%M')}'")
+            elif dt.year == now.year:
+                # 同年但更早的日期，调整为明年
+                dt = dt.replace(year=now.year + 1)
+                logger.info(f"时间调整: 原时间 '{datetime_str}' 在过去，调整为 '{dt.strftime('%Y-%m-%d %H:%M')}'")
+            else:
+                # 明显过去的年份（早于今年），无法自动修复，明确报错而不是乱设置
+                raise ValueError(f"时间 {datetime_str} 已过去，请设置未来的时间")
+        
+        logger.info(f"LLM时间解析成功: '{datetime_str}' -> {dt.strftime('%Y-%m-%d %H:%M')}")
+        return dt.strftime("%Y-%m-%d %H:%M")
             
     except Exception as e:
         logger.error(f"LLM时间解析失败: '{datetime_str}', 错误: {str(e)}")

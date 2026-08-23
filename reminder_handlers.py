@@ -504,7 +504,17 @@ class TaskExecutor:
             logger.error(f"执行任务时出错: {str(e)}")
             import traceback
             logger.error(traceback.format_exc())
-            await self.context.send_message(original_msg_origin, f"执行任务时出错: {str(e)}")
+            # 发送带 @ 的失败通知，确保用户能收到任务执行失败的信息（即使 LLM 不可用）
+            try:
+                fail_msg = self.message_handler.create_at_message(reminder, original_msg_origin, is_task=True)
+                fail_msg.chain.append(Plain(f"【任务执行失败】{task_text}\n原因：{str(e)}"))
+                await self.context.send_message(original_msg_origin, fail_msg)
+            except Exception as send_e:
+                logger.error(f"发送任务失败通知出错: {str(send_e)}")
+                try:
+                    await self.context.send_message(original_msg_origin, f"执行任务时出错: {str(e)}")
+                except Exception:
+                    pass
 
     
     async def _execute_command_task(self, unified_msg_origin: str, reminder: dict, command: str):
@@ -723,13 +733,20 @@ class ReminderExecutor:
 请以自然、友好的方式表达这个提醒，可以参考但不限于这种表达方式："{chosen_style}"。
 根据提醒的内容，调整你的表达，使其听起来自然且贴心。直接输出你要发送的提醒内容，无需说明这是提醒。"""
         
-        response = await provider.text_chat(
-            prompt=prompt,
-            session_id=unified_msg_origin,
-            contexts=contexts[:max_context_count] if contexts and enable_context else []
-        )
+        # 调用 LLM 生成提醒文案；失败时兜底为原始提醒文本，确保用户一定能收到通知
+        # （LLM 额度用光/网络异常等场景下不阻塞提醒的送达）
+        try:
+            response = await provider.text_chat(
+                prompt=prompt,
+                session_id=unified_msg_origin,
+                contexts=contexts[:max_context_count] if contexts and enable_context else []
+            )
+            reminder_text = response.completion_text if response and response.completion_text else reminder['text']
+        except Exception as e:
+            logger.error(f"提醒生成调用 LLM 失败，使用原始文案兜底: {str(e)}")
+            reminder_text = reminder['text']
         
-        await self.message_handler.send_reminder_message(unified_msg_origin, reminder, response.completion_text, is_task=False)
+        await self.message_handler.send_reminder_message(unified_msg_origin, reminder, reminder_text, is_task=False)
         
         if curr_cid and conversation and enable_context:
             try:

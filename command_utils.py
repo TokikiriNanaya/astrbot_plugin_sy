@@ -1,5 +1,6 @@
 import re
 import datetime
+from dataclasses import dataclass
 from typing import List, Tuple, Optional, Dict, Any
 from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent
@@ -200,7 +201,9 @@ class ParameterValidator:
         # 改进的参数处理逻辑：尝试调整星期和重复类型参数
         if week and week.lower() not in ParameterValidator.WEEK_MAP:
             # 星期格式错误，尝试将其作为repeat处理
-            if week.lower() in ParameterValidator.REPEAT_TYPES or week.lower() in ParameterValidator.HOLIDAY_TYPES:
+            if (week.lower() in ParameterValidator.REPEAT_TYPES
+                    or week.lower() in ParameterValidator.HOLIDAY_TYPES
+                    or RepeatParser.parse(week).period != "none"):
                 # week参数实际上可能是repeat参数
                 if repeat:
                     # 如果repeat也存在，则将week和repeat作为组合
@@ -209,7 +212,7 @@ class ParameterValidator:
                 else:
                     repeat = week  # 将原来的week视为repeat
                 week = None  # 清空week，使用默认值（今天）
-                logger.info(f"已将'{week}'识别为重复类型，默认使用今天作为开始日期")
+                logger.info(f"已将识别为重复类型，默认使用今天作为开始日期")
             else:
                 return False, "星期格式错误，可选值：mon,tue,wed,thu,fri,sat,sun", None, None, None
 
@@ -221,9 +224,9 @@ class ParameterValidator:
                 repeat = parts[0]  # 提取重复类型
                 holiday_type = parts[1]  # 提取节假日类型
 
-        # 验证重复类型
-        if repeat and repeat.lower() not in ParameterValidator.REPEAT_TYPES:
-            return False, "重复类型错误，可选值：daily,weekly,monthly,yearly,none", None, None, None
+        # 验证重复类型（支持扩展：monthly_nth_<n>_<weekday>、monthly_last）
+        if repeat and repeat.lower() != "none" and RepeatParser.parse(repeat).period == "none":
+            return False, "重复类型错误，可选值：daily,weekly,monthly,yearly,none，复杂类型如 monthly_nth_4_sat（每月第4个周六，n只能是1-5）、monthly_last（每月最后一天）", None, None, None
             
         # 验证节假日类型
         if holiday_type and holiday_type.lower() not in ParameterValidator.HOLIDAY_TYPES:
@@ -274,6 +277,102 @@ class DateTimeProcessor:
         return final_repeat
 
 
+@dataclass
+class RepeatSpec:
+    """结构化的重复规则描述
+
+    Attributes:
+        period: 周期类型 none / daily / weekly / monthly / yearly
+        kind: 规则种类 normal / workday / holiday / nth / last_day
+        nth: kind=nth 时，第几个（1-5）
+        weekday: kind=nth 时，星期几（0-6，周一为0）
+    """
+    period: str = "none"
+    kind: str = "normal"
+    nth: Optional[int] = None
+    weekday: Optional[int] = None
+
+
+class RepeatParser:
+    """repeat 字符串解析器：统一解析与描述，宽容别名，未知格式回退为一次性"""
+
+    WEEK_ALIAS = {
+        "mon": 0, "tue": 1, "wed": 2, "thu": 3,
+        "fri": 4, "sat": 5, "sun": 6,
+    }
+    WEEK_NAMES = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+
+    @classmethod
+    def parse(cls, repeat: Optional[str]) -> RepeatSpec:
+        """把 repeat 字符串解析为 RepeatSpec，未知格式回退为一次性
+
+        支持的格式：
+        - 基础：none / daily / weekly / monthly / yearly
+        - 节假日：daily_workday / daily_holiday / weekly_workday 等
+        - 复杂：monthly_nth_<n>_<weekday>（如 monthly_nth_4_sat）、monthly_last
+        - 宽容别名：monthly_4th_sat / 4th_sat / last_day 等
+        """
+        if not repeat:
+            return RepeatSpec()
+        r = repeat.strip().lower()
+
+        # 每月第 n 个周几：monthly_nth_4_sat / monthly_4th_sat / nth_4_sat / 4th_sat
+        m = re.match(r"(?:monthly_)?(?:nth_)?(\d{1,2})(?:st|nd|rd|th)?_([a-z]+)", r)
+        if m and m.group(2) in cls.WEEK_ALIAS:
+            nth = int(m.group(1))
+            if 1 <= nth <= 5:
+                return RepeatSpec("monthly", "nth", nth, cls.WEEK_ALIAS[m.group(2)])
+            # n 超出 1-5 时任何月份都不可能存在（如"第6个周六"），回退为一次性，
+            # 由上层校验（ParameterValidator）明确报错，避免静默创建永不触发的任务
+            logger.warning(f"重复类型 {repeat!r} 的第 {nth} 个周几超出合法范围 1-5")
+            return RepeatSpec()
+
+        # 每月最后一天：monthly_last / monthly_last_day / last / last_day
+        if r in ("monthly_last", "monthly_last_day", "last", "last_day"):
+            return RepeatSpec("monthly", "last_day")
+
+        # 现有值：daily_workday / daily_holiday / weekly_workday 等
+        period, sep, holiday = r.partition("_")
+        if sep and holiday in ("workday", "holiday"):
+            return RepeatSpec(period, holiday)
+
+        # 普通类型：none/daily/weekly/monthly/yearly
+        if r in ("none", "daily", "weekly", "monthly", "yearly"):
+            return RepeatSpec(r, "normal")
+
+        # 未知格式，回退为一次性
+        return RepeatSpec()
+
+    @classmethod
+    def describe(cls, repeat: Optional[str]) -> str:
+        """把 repeat 字符串转为人类可读描述（用于列表/回显）"""
+        spec = cls.parse(repeat)
+        base = {
+            "none": "一次性", "daily": "每天", "weekly": "每周",
+            "monthly": "每月", "yearly": "每年",
+        }.get(spec.period, "一次性")
+
+        if spec.kind == "workday":
+            return {
+                "daily": "每个工作日（法定节假日不触发）",
+                "weekly": "每周的这一天，仅工作日触发",
+                "monthly": "每月的这一天，仅工作日触发",
+                "yearly": "每年的这一天，仅工作日触发",
+            }.get(spec.period, "仅工作日触发")
+        if spec.kind == "holiday":
+            return {
+                "daily": "每个法定节假日",
+                "weekly": "每周的这一天，仅法定节假日触发",
+                "monthly": "每月的这一天，仅法定节假日触发",
+                "yearly": "每年的这一天，仅法定节假日触发",
+            }.get(spec.period, "仅法定节假日触发")
+        if spec.kind == "nth" and spec.nth is not None and spec.weekday is not None:
+            return f"每月第{spec.nth}个{cls.WEEK_NAMES[spec.weekday]}"
+        if spec.kind == "last_day":
+            return "每月最后一天"
+        return base
+
+
 class RepeatDescriptionGenerator:
     """重复类型描述生成器"""
     
@@ -289,6 +388,10 @@ class RepeatDescriptionGenerator:
         Returns:
             str: 重复类型描述
         """
+        # 复合字符串（如 monthly_nth_4_sat、monthly_last、daily_workday）直接走统一解析
+        if repeat and "_" in repeat and not holiday_type:
+            return RepeatParser.describe(repeat)
+
         if repeat == "daily" and not holiday_type:
             return "每天重复"
         elif repeat == "daily" and holiday_type == "workday":
@@ -783,12 +886,14 @@ class ListGenerator:
     """列表生成器"""
 
     @staticmethod
-    def generate_list_string(reminders: List[Dict[str, Any]]) -> str:
+    def generate_list_string(reminders: List[Dict[str, Any]], next_times: Optional[Dict[int, Optional[str]]] = None) -> str:
         """
         生成带连续序号的提醒和任务列表字符串，包含重复情况
 
         Args:
             reminders: 提醒和任务列表
+            next_times: 可选，{序号(1-based): 下次触发时间字符串或None}，
+                        用于展示每个条目实际的下次触发时间
 
         Returns:
             str: 格式化后的列表字符串
@@ -807,7 +912,8 @@ class ListGenerator:
             for r in reminders_list:
                 repeat_info = ListGenerator._get_repeat_description(r.get("repeat", "none"))
                 expire_info = ListGenerator._get_expire_description(r.get("expire_datetime"))
-                all_items_str.append(f"{current_index}. {r['text']} (时间: {r['datetime']}) [{repeat_info}]{expire_info}")
+                next_info = ListGenerator._get_next_info(next_times, current_index)
+                all_items_str.append(f"{current_index}. {r['text']} (时间: {r['datetime']}) [{repeat_info}]{expire_info}{next_info}")
                 current_index += 1
 
         if tasks_list:
@@ -815,7 +921,8 @@ class ListGenerator:
             for r in tasks_list:
                 repeat_info = ListGenerator._get_repeat_description(r.get("repeat", "none"))
                 expire_info = ListGenerator._get_expire_description(r.get("expire_datetime"))
-                all_items_str.append(f"{current_index}. {r['text']} (时间: {r['datetime']}) [{repeat_info}]{expire_info}")
+                next_info = ListGenerator._get_next_info(next_times, current_index)
+                all_items_str.append(f"{current_index}. {r['text']} (时间: {r['datetime']}) [{repeat_info}]{expire_info}{next_info}")
                 current_index += 1
 
         if command_tasks_list:
@@ -824,34 +931,28 @@ class ListGenerator:
                 command_text = r['text']
                 repeat_info = ListGenerator._get_repeat_description(r.get("repeat", "none"))
                 expire_info = ListGenerator._get_expire_description(r.get("expire_datetime"))
-                all_items_str.append(f"{current_index}. {command_text} (时间: {r['datetime']}) [{repeat_info}]{expire_info}")
+                next_info = ListGenerator._get_next_info(next_times, current_index)
+                all_items_str.append(f"{current_index}. {command_text} (时间: {r['datetime']}) [{repeat_info}]{expire_info}{next_info}")
                 current_index += 1
         
         return "\n".join(all_items_str)
+
+    @staticmethod
+    def _get_next_info(next_times: Optional[Dict[int, Optional[str]]], index: int) -> str:
+        """生成下次触发时间的显示片段"""
+        if next_times is None or index not in next_times:
+            return ""
+        nxt = next_times[index]
+        return f" (下次: {nxt})" if nxt else " (下次: 待定)"
     
     @staticmethod
     def _get_repeat_description(repeat_str: str) -> str:
         """
         获取重复类型的描述
-        
-        Args:
-            repeat_str: 重复类型字符串
-            
-        Returns:
-            str: 重复类型描述
         """
-        if not repeat_str or repeat_str == "none":
+        if not repeat_str:
             return "一次性"
-        
-        # 处理带节假日类型的重复
-        if "_" in repeat_str:
-            parts = repeat_str.split("_")
-            if len(parts) == 2:
-                repeat_type, holiday_type = parts
-                return RepeatDescriptionGenerator.generate_repeat_description(repeat_type, holiday_type)
-        
-        # 处理普通重复类型
-        return RepeatDescriptionGenerator.generate_repeat_description(repeat_str)
+        return RepeatParser.describe(repeat_str)
     
     @staticmethod
     def _get_expire_description(expire_datetime: Optional[str]) -> str:

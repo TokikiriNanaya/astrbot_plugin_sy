@@ -135,7 +135,13 @@ class SmartReminder(Star):
             datetime_str(string): 提醒/任务时间，格式为 %Y-%m-%d %H:%M
             is_task(string): 是否为任务，"no"为提醒(到时间提醒用户)，"yes"为任务(到时间让AI执行操作)
             user_name(string): 提醒对象名称，默认为"用户"
-            repeat(string): 重复类型，可选值：daily(每天)，weekly(每周)，monthly(每月)，yearly(每年)，none(不重复)。
+            repeat(string): 重复类型，可选值：
+                - none(不重复，默认)
+                - daily(每天)，weekly(每周)，monthly(每月)，yearly(每年)
+                - daily_workday(每个工作日)，daily_holiday(每个法定节假日)
+                - monthly_nth_<n>_<weekday>：每月第n个星期几，n为1-5，weekday为mon/tue/wed/thu/fri/sat/sun，例如 monthly_nth_4_sat 表示每月第4个周六
+                - monthly_last：每月最后一天
+                如果用户要求的重复方式不在这些选项中，请直接告知用户暂不支持该重复方式，不要用其他类型代替。
             holiday_type(string): 可选，节假日类型：workday(仅工作日执行)，holiday(仅法定节假日执行)
             group_id(string): 可选，指定群聊ID，用于在特定群聊中设置提醒或任务，默认值为None（注意，当且仅当用户明确告诉你群聊id比如qq群号，才需要填写，如果只是本群提醒或任务，不需要填写）
             at_all(string): 是否@全体成员，"yes"为到时间时@全体成员，"no"为只@创建者（默认）。仅在群聊中有效，当用户明确要求提醒全体成员或@所有人时设置为"yes"

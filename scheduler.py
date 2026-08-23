@@ -1,5 +1,6 @@
 import datetime
 import json
+import functools
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.schedulers.base import JobLookupError
 from astrbot.api import logger
@@ -7,6 +8,7 @@ from astrbot.api.event import MessageChain
 from astrbot.api.message_components import At, Plain
 from .utils import is_outdated, save_reminder_data, HolidayManager, find_compatible_reminder_key
 from .reminder_handlers import ReminderMessageHandler, TaskExecutor, ReminderExecutor, SimpleMessageSender
+from .command_utils import RepeatParser
 
 # 使用全局注册表来保存调度器实例
 # 现在即使在模块重载后，调度器实例也能保持，我看你还怎么创建新实例（恼）
@@ -128,160 +130,14 @@ class ReminderScheduler:
                     import random
                     job_id = f"reminder_{group}_{i}_{timestamp}_{random.randint(1000, 9999)}"
                 
-                # 根据重复类型设置不同的触发器
-                if reminder.get("repeat") == "daily":
-                    self.scheduler.add_job(
-                        self._reminder_callback,
-                        'cron',
-                        args=[group, reminder],
-                        hour=dt.hour,
-                        minute=dt.minute,
-                        misfire_grace_time=60,
-                        id=job_id
-                    )
-                    logger.info(f"添加每日提醒: {reminder['text']} 时间: {dt.hour}:{dt.minute} ID: {job_id}")
-                elif reminder.get("repeat") == "daily_workday":
-                    # 每个工作日重复
-                    self.scheduler.add_job(
-                        self._check_and_execute_workday,
-                        'cron',
-                        args=[group, reminder],
-                        hour=dt.hour,
-                        minute=dt.minute,
-                        misfire_grace_time=60,
-                        id=job_id
-                    )
-                    logger.info(f"添加工作日提醒: {reminder['text']} 时间: {dt.hour}:{dt.minute} ID: {job_id}")
-                elif reminder.get("repeat") == "daily_holiday":
-                    # 每个法定节假日重复
-                    self.scheduler.add_job(
-                        self._check_and_execute_holiday,
-                        'cron',
-                        args=[group, reminder],
-                        hour=dt.hour,
-                        minute=dt.minute,
-                        misfire_grace_time=60,
-                        id=job_id
-                    )
-                    logger.info(f"添加节假日提醒: {reminder['text']} 时间: {dt.hour}:{dt.minute} ID: {job_id}")
-                elif reminder.get("repeat") == "weekly":
-                    self.scheduler.add_job(
-                        self._reminder_callback,
-                        'cron',
-                        args=[group, reminder],
-                        day_of_week=dt.weekday(),
-                        hour=dt.hour,
-                        minute=dt.minute,
-                        misfire_grace_time=60,
-                        id=job_id
-                    )
-                    logger.info(f"添加每周提醒: {reminder['text']} 时间: 每周{dt.weekday()+1} {dt.hour}:{dt.minute} ID: {job_id}")
-                elif reminder.get("repeat") == "weekly_workday":
-                    # 每周的这一天，但仅工作日执行
-                    self.scheduler.add_job(
-                        self._check_and_execute_workday,
-                        'cron',
-                        args=[group, reminder],
-                        day_of_week=dt.weekday(),  # 保留这个限制，因为"每周"需要指定星期几
-                        hour=dt.hour,
-                        minute=dt.minute,
-                        misfire_grace_time=60,
-                        id=job_id
-                    )
-                    logger.info(f"添加每周工作日提醒: {reminder['text']} 时间: 每周{dt.weekday()+1} {dt.hour}:{dt.minute} ID: {job_id}")
-                elif reminder.get("repeat") == "weekly_holiday":
-                    # 每周的这一天，但仅法定节假日执行
-                    self.scheduler.add_job(
-                        self._check_and_execute_holiday,
-                        'cron',
-                        args=[group, reminder],
-                        day_of_week=dt.weekday(),
-                        hour=dt.hour,
-                        minute=dt.minute,
-                        misfire_grace_time=60,
-                        id=job_id
-                    )
-                    logger.info(f"添加每周节假日提醒: {reminder['text']} 时间: 每周{dt.weekday()+1} {dt.hour}:{dt.minute} ID: {job_id}")
-                elif reminder.get("repeat") == "monthly":
-                    self.scheduler.add_job(
-                        self._reminder_callback,
-                        'cron',
-                        args=[group, reminder],
-                        day=dt.day,
-                        hour=dt.hour,
-                        minute=dt.minute,
-                        misfire_grace_time=60,
-                        id=job_id
-                    )
-                    logger.info(f"添加每月提醒: {reminder['text']} 时间: 每月{dt.day}日 {dt.hour}:{dt.minute} ID: {job_id}")
-                elif reminder.get("repeat") == "monthly_workday":
-                    # 每月的这一天，但仅工作日执行
-                    self.scheduler.add_job(
-                        self._check_and_execute_workday,
-                        'cron',
-                        args=[group, reminder],
-                        day=dt.day,  # 保留这个限制，因为"每月"需要指定几号
-                        hour=dt.hour,
-                        minute=dt.minute,
-                        misfire_grace_time=60,
-                        id=job_id
-                    )
-                    logger.info(f"添加每月工作日提醒: {reminder['text']} 时间: 每月{dt.day}日 {dt.hour}:{dt.minute} ID: {job_id}")
-                elif reminder.get("repeat") == "monthly_holiday":
-                    # 每月的这一天，但仅法定节假日执行
-                    self.scheduler.add_job(
-                        self._check_and_execute_holiday,
-                        'cron',
-                        args=[group, reminder],
-                        day=dt.day,
-                        hour=dt.hour,
-                        minute=dt.minute,
-                        misfire_grace_time=60,
-                        id=job_id
-                    )
-                    logger.info(f"添加每月节假日提醒: {reminder['text']} 时间: 每月{dt.day}日 {dt.hour}:{dt.minute} ID: {job_id}")
-                elif reminder.get("repeat") == "yearly":
-                    self.scheduler.add_job(
-                        self._reminder_callback,
-                        'cron',
-                        args=[group, reminder],
-                        month=dt.month,
-                        day=dt.day,
-                        hour=dt.hour,
-                        minute=dt.minute,
-                        misfire_grace_time=60,
-                        id=job_id
-                    )
-                    logger.info(f"添加每年提醒: {reminder['text']} 时间: 每年{dt.month}月{dt.day}日 {dt.hour}:{dt.minute} ID: {job_id}")
-                elif reminder.get("repeat") == "yearly_workday":
-                    # 每年的这一天，但仅工作日执行
-                    self.scheduler.add_job(
-                        self._check_and_execute_workday,
-                        'cron',
-                        args=[group, reminder],
-                        month=dt.month,  # 保留这个限制，因为"每年"需要指定月份
-                        day=dt.day,      # 保留这个限制，因为"每年"需要指定日期
-                        hour=dt.hour,
-                        minute=dt.minute,
-                        misfire_grace_time=60,
-                        id=job_id
-                    )
-                    logger.info(f"添加每年工作日提醒: {reminder['text']} 时间: 每年{dt.month}月{dt.day}日 {dt.hour}:{dt.minute} ID: {job_id}")
-                elif reminder.get("repeat") == "yearly_holiday":
-                    # 每年的这一天，但仅法定节假日执行
-                    self.scheduler.add_job(
-                        self._check_and_execute_holiday,
-                        'cron',
-                        args=[group, reminder],
-                        month=dt.month,
-                        day=dt.day,
-                        hour=dt.hour,
-                        minute=dt.minute,
-                        misfire_grace_time=60,
-                        id=job_id
-                    )
-                    logger.info(f"添加每年节假日提醒: {reminder['text']} 时间: 每年{dt.month}月{dt.day}日 {dt.hour}:{dt.minute} ID: {job_id}")
-                else:
+                # 解析重复规则并统一注册（结构化 repeat：支持 nth / last_day 等复杂类型）
+                spec = RepeatParser.parse(reminder.get("repeat", "none"))
+                repeat_desc = RepeatParser.describe(reminder.get("repeat", "none"))
+                
+                if spec.period == "none" and reminder.get("repeat") not in (None, "", "none"):
+                    logger.warning(f"重复类型 {reminder.get('repeat')!r} 解析失败或不可实现，将按一次性任务注册: {reminder['text']}")
+                
+                if spec.period == "none":
                     self.scheduler.add_job(
                         self._reminder_callback,
                         'date',
@@ -291,6 +147,18 @@ class ReminderScheduler:
                         id=job_id
                     )
                     logger.info(f"添加一次性提醒: {reminder['text']} 时间: {dt.strftime('%Y-%m-%d %H:%M')} ID: {job_id}")
+                else:
+                    callback, cron_kw = self._resolve_scheduler_config(spec, dt)
+                    cron_kw.update(hour=dt.hour, minute=dt.minute)
+                    self.scheduler.add_job(
+                        callback,
+                        'cron',
+                        args=[group, reminder],
+                        misfire_grace_time=60,
+                        id=job_id,
+                        **cron_kw
+                    )
+                    logger.info(f"添加{repeat_desc}提醒: {reminder['text']} 时间: {dt.hour}:{dt.minute} ID: {job_id}")
                 
                 # 更新提醒数据中的job_id（重载后会生成新的ID）
                 # 这样确保数据文件中保存的job_id始终是当前调度器中实际的ID
@@ -373,6 +241,25 @@ class ReminderScheduler:
         else:
             logger.info(f"今天不是法定节假日，跳过执行提醒: {reminder['text']}")
     
+    async def _check_and_execute_nth(self, unified_msg_origin: str, reminder: dict, nth: int, weekday: int):
+        '''每月第 n 个星期几触发（cron 已按星期几粗触发，这里只判断序号）'''
+        today = datetime.datetime.now()
+        if (today.day - 1) // 7 == nth - 1:
+            logger.info(f"确认今天是本月第{nth}个周{weekday+1}，执行提醒: {reminder['text']}")
+            await self._reminder_callback(unified_msg_origin, reminder)
+        else:
+            logger.info(f"今天不是本月第{nth}个周{weekday+1}，跳过执行提醒: {reminder['text']}")
+    
+    async def _check_and_execute_last_day(self, unified_msg_origin: str, reminder: dict):
+        '''每月最后一天触发'''
+        today = datetime.datetime.now()
+        tomorrow = today + datetime.timedelta(days=1)
+        if tomorrow.month != today.month:
+            logger.info(f"确认今天是本月最后一天，执行提醒: {reminder['text']}")
+            await self._reminder_callback(unified_msg_origin, reminder)
+        else:
+            logger.info(f"今天不是本月最后一天，跳过执行提醒: {reminder['text']}")
+    
     async def _reminder_callback(self, unified_msg_origin: str, reminder: dict):
         '''提醒回调函数'''
         provider = self.context.get_using_provider()
@@ -386,45 +273,51 @@ class ReminderScheduler:
         reminder_executor = ReminderExecutor(self.context, self.wechat_platforms, self.config)
         simple_sender = SimpleMessageSender(self.context, self.wechat_platforms, self.config)
         
-        if provider:
-            logger.info(f"使用提供商: {provider.meta().type}")
-            if is_command_task:
-                # 指令任务模式：直接执行指令，不调用LLM
-                await task_executor._execute_command_task(unified_msg_origin, reminder, reminder['text'])
-            elif is_task:
-                # 普通任务模式：模拟用户发送消息，让AI执行任务
-                func_tool = self.context.get_llm_tool_manager()
-                logger.info(f"LLM工具管理器加载成功: {func_tool is not None}")
-                await task_executor.execute_task(unified_msg_origin, reminder, provider, func_tool)
+        try:
+            if provider:
+                logger.info(f"使用提供商: {provider.meta().type}")
+                if is_command_task:
+                    # 指令任务模式：直接执行指令，不调用LLM
+                    await task_executor._execute_command_task(unified_msg_origin, reminder, reminder['text'])
+                elif is_task:
+                    # 普通任务模式：模拟用户发送消息，让AI执行任务
+                    func_tool = self.context.get_llm_tool_manager()
+                    logger.info(f"LLM工具管理器加载成功: {func_tool is not None}")
+                    await task_executor.execute_task(unified_msg_origin, reminder, provider, func_tool)
+                else:
+                    # 提醒模式：只是提醒用户
+                    await reminder_executor.execute_reminder(unified_msg_origin, reminder, provider)
             else:
-                # 提醒模式：只是提醒用户
-                await reminder_executor.execute_reminder(unified_msg_origin, reminder, provider)
-        else:
-            logger.warning(f"没有可用的提供商，使用简单消息")
-            await simple_sender.send_simple_message(unified_msg_origin, reminder, is_task, is_command_task)
-        
-        # 如果是一次性任务（非重复任务），执行后从数据中删除
-        if reminder.get("repeat", "none") == "none":
-            # 使用兼容性查找来找到正确的数据key
-            compatible_key = find_compatible_reminder_key(self.reminder_data, unified_msg_origin)
-            if compatible_key:
-                # 查找并删除这个提醒
-                for i, r in enumerate(self.reminder_data[compatible_key]):
-                    if (r.get('text') == reminder.get('text') and 
-                        r.get('datetime') == reminder.get('datetime') and
-                        r.get('creator_id') == reminder.get('creator_id')):  # 更精确的匹配
-                        # 如果有保存的任务ID，尝试删除调度任务
-                        if r.get('job_id'):
-                            try:
-                                self.scheduler.remove_job(r['job_id'])
-                                logger.info(f"Removed scheduler job: {r['job_id']}")
-                            except Exception as e:
-                                logger.warning(f"Failed to remove scheduler job {r['job_id']}: {str(e)}")
-                        
-                        self.reminder_data[compatible_key].pop(i)
-                        logger.info(f"One-time {'task' if is_task else 'reminder'} removed: {reminder['text']}")
-                        await save_reminder_data(self.data_file, self.reminder_data)
-                        break
+                logger.warning(f"没有可用的提供商，使用简单消息")
+                await simple_sender.send_simple_message(unified_msg_origin, reminder, is_task, is_command_task)
+        except Exception as e:
+            logger.error(f"执行提醒/任务回调出错: {str(e)}")
+            import traceback
+            logger.error(traceback.format_exc())
+        finally:
+            # 无论执行成功还是失败，一次性任务（非重复任务）执行后都要从数据和调度器中清理
+            # 否则会残留在数据文件中，重启后重新注册导致重复触发
+            if reminder.get("repeat", "none") == "none":
+                # 使用兼容性查找来找到正确的数据key
+                compatible_key = find_compatible_reminder_key(self.reminder_data, unified_msg_origin)
+                if compatible_key:
+                    # 查找并删除这个提醒
+                    for i, r in enumerate(self.reminder_data[compatible_key]):
+                        if (r.get('text') == reminder.get('text') and 
+                            r.get('datetime') == reminder.get('datetime') and
+                            r.get('creator_id') == reminder.get('creator_id')):  # 更精确的匹配
+                            # 如果有保存的任务ID，尝试删除调度任务
+                            if r.get('job_id'):
+                                try:
+                                    self.scheduler.remove_job(r['job_id'])
+                                    logger.info(f"Removed scheduler job: {r['job_id']}")
+                                except Exception as e:
+                                    logger.warning(f"Failed to remove scheduler job {r['job_id']}: {str(e)}")
+                            
+                            self.reminder_data[compatible_key].pop(i)
+                            logger.info(f"One-time {'task' if is_task else 'reminder'} removed: {reminder['text']}")
+                            await save_reminder_data(self.data_file, self.reminder_data)
+                            break
     
     def add_job(self, msg_origin, reminder, dt):
         '''添加定时任务'''
@@ -437,148 +330,13 @@ class ReminderScheduler:
             import random
             job_id = f"reminder_{msg_origin}_{len(self.reminder_data[msg_origin])-1}_{timestamp}_{random.randint(1000, 9999)}"
         
-        # 根据重复类型设置不同的触发器
-        if reminder.get("repeat") == "daily":
-            self.scheduler.add_job(
-                self._reminder_callback,
-                'cron',
-                args=[msg_origin, reminder],
-                hour=dt.hour,
-                minute=dt.minute,
-                misfire_grace_time=60,
-                id=job_id
-            )
-        elif reminder.get("repeat") == "daily_workday":
-            # 每个工作日重复
-            self.scheduler.add_job(
-                self._check_and_execute_workday,
-                'cron',
-                args=[msg_origin, reminder],
-                hour=dt.hour,
-                minute=dt.minute,
-                misfire_grace_time=60,
-                id=job_id
-            )
-        elif reminder.get("repeat") == "daily_holiday":
-            # 每个法定节假日重复
-            self.scheduler.add_job(
-                self._check_and_execute_holiday,
-                'cron',
-                args=[msg_origin, reminder],
-                hour=dt.hour,
-                minute=dt.minute,
-                misfire_grace_time=60,
-                id=job_id
-            )
-        elif reminder.get("repeat") == "weekly":
-            self.scheduler.add_job(
-                self._reminder_callback,
-                'cron',
-                args=[msg_origin, reminder],
-                day_of_week=dt.weekday(),
-                hour=dt.hour,
-                minute=dt.minute,
-                misfire_grace_time=60,
-                id=job_id
-            )
-        elif reminder.get("repeat") == "weekly_workday":
-            # 每周的这一天，但仅工作日执行
-            self.scheduler.add_job(
-                self._check_and_execute_workday,
-                'cron',
-                args=[msg_origin, reminder],
-                day_of_week=dt.weekday(),  # 保留这个限制，因为"每周"需要指定星期几
-                hour=dt.hour,
-                minute=dt.minute,
-                misfire_grace_time=60,
-                id=job_id
-            )
-        elif reminder.get("repeat") == "weekly_holiday":
-            # 每周的这一天，但仅法定节假日执行
-            self.scheduler.add_job(
-                self._check_and_execute_holiday,
-                'cron',
-                args=[msg_origin, reminder],
-                day_of_week=dt.weekday(),
-                hour=dt.hour,
-                minute=dt.minute,
-                misfire_grace_time=60,
-                id=job_id
-            )
-        elif reminder.get("repeat") == "monthly":
-            self.scheduler.add_job(
-                self._reminder_callback,
-                'cron',
-                args=[msg_origin, reminder],
-                day=dt.day,
-                hour=dt.hour,
-                minute=dt.minute,
-                misfire_grace_time=60,
-                id=job_id
-            )
-        elif reminder.get("repeat") == "monthly_workday":
-            # 每月的这一天，但仅工作日执行
-            self.scheduler.add_job(
-                self._check_and_execute_workday,
-                'cron',
-                args=[msg_origin, reminder],
-                day=dt.day,  # 保留这个限制，因为"每月"需要指定几号
-                hour=dt.hour,
-                minute=dt.minute,
-                misfire_grace_time=60,
-                id=job_id
-            )
-        elif reminder.get("repeat") == "monthly_holiday":
-            # 每月的这一天，但仅法定节假日执行
-            self.scheduler.add_job(
-                self._check_and_execute_holiday,
-                'cron',
-                args=[msg_origin, reminder],
-                day=dt.day,
-                hour=dt.hour,
-                minute=dt.minute,
-                misfire_grace_time=60,
-                id=job_id
-            )
-        elif reminder.get("repeat") == "yearly":
-            self.scheduler.add_job(
-                self._reminder_callback,
-                'cron',
-                args=[msg_origin, reminder],
-                month=dt.month,
-                day=dt.day,
-                hour=dt.hour,
-                minute=dt.minute,
-                misfire_grace_time=60,
-                id=job_id
-            )
-        elif reminder.get("repeat") == "yearly_workday":
-            # 每年的这一天，但仅工作日执行
-            self.scheduler.add_job(
-                self._check_and_execute_workday,
-                'cron',
-                args=[msg_origin, reminder],
-                month=dt.month,  # 保留这个限制，因为"每年"需要指定月份
-                day=dt.day,      # 保留这个限制，因为"每年"需要指定日期
-                hour=dt.hour,
-                minute=dt.minute,
-                misfire_grace_time=60,
-                id=job_id
-            )
-        elif reminder.get("repeat") == "yearly_holiday":
-            # 每年的这一天，但仅法定节假日执行
-            self.scheduler.add_job(
-                self._check_and_execute_holiday,
-                'cron',
-                args=[msg_origin, reminder],
-                month=dt.month,
-                day=dt.day,
-                hour=dt.hour,
-                minute=dt.minute,
-                misfire_grace_time=60,
-                id=job_id
-            )
-        else:
+        # 解析重复规则并统一注册（结构化 repeat：支持 nth / last_day 等复杂类型）
+        spec = RepeatParser.parse(reminder.get("repeat", "none"))
+        
+        if spec.period == "none" and reminder.get("repeat") not in (None, "", "none"):
+            logger.warning(f"重复类型 {reminder.get('repeat')!r} 解析失败或不可实现，将按一次性任务注册: {reminder.get('text', '')}")
+        
+        if spec.period == "none":
             self.scheduler.add_job(
                 self._reminder_callback,
                 'date',
@@ -586,6 +344,17 @@ class ReminderScheduler:
                 run_date=dt,
                 misfire_grace_time=60,
                 id=job_id
+            )
+        else:
+            callback, cron_kw = self._resolve_scheduler_config(spec, dt)
+            cron_kw.update(hour=dt.hour, minute=dt.minute)
+            self.scheduler.add_job(
+                callback,
+                'cron',
+                args=[msg_origin, reminder],
+                misfire_grace_time=60,
+                id=job_id,
+                **cron_kw
             )
         logger.info(f"Successfully added job: {job_id}")
         return job_id
@@ -599,6 +368,36 @@ class ReminderScheduler:
         except JobLookupError:
             logger.error(f"Job not found: {job_id}")
             return False
+    
+    def _resolve_scheduler_config(self, spec, dt):
+        """根据 RepeatSpec 返回 (回调函数, cron 附加参数)
+
+        Args:
+            spec: 解析后的重复规则
+            dt: 首次触发时间（作为锚点，weekly/monthly/yearly 从它推断星期/日/月）
+        """
+        if spec.kind == "workday":
+            # 仅工作日执行（节假日判断在回调内完成）
+            return self._check_and_execute_workday, {}
+        if spec.kind == "holiday":
+            # 仅法定节假日执行（节假日判断在回调内完成）
+            return self._check_and_execute_holiday, {}
+        if spec.kind == "nth":
+            # 每月第 n 个星期几：cron 按星期几粗触发，回调内判断序号
+            callback = functools.partial(self._check_and_execute_nth, nth=spec.nth, weekday=spec.weekday)
+            return callback, {"day_of_week": spec.weekday}
+        if spec.kind == "last_day":
+            # 每月最后一天：cron 只在 25-31 号触发，回调内判断是否最后一天
+            return self._check_and_execute_last_day, {"day": "25-31"}
+        # 普通重复：以首次触发时间为锚点
+        if spec.period == "weekly":
+            return self._reminder_callback, {"day_of_week": dt.weekday()}
+        if spec.period == "monthly":
+            return self._reminder_callback, {"day": dt.day}
+        if spec.period == "yearly":
+            return self._reminder_callback, {"month": dt.month, "day": dt.day}
+        # daily 或未知类型
+        return self._reminder_callback, {}
     
     def add_expire_job(self, msg_origin, reminder, expire_dt, reminder_index):
         '''添加过期删除任务
