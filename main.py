@@ -216,6 +216,17 @@ class SmartReminder(Star):
         async for result in self.commands.list_reminders(event):
             yield result
 
+    @rmd.command("next")
+    async def next_triggers(self, event: AstrMessageEvent, index: int, count: int = 5):
+        '''查看指定提醒或任务的接下来多次触发时间
+        
+        Args:
+            index(int): 提醒或任务的序号
+            count(int): 展示的触发次数，默认5次
+        '''
+        async for result in self.commands.next_triggers(event, index, count):
+            yield result
+
     @rmd.command("rm")
     async def remove_reminder(self, event: AstrMessageEvent, index: int):
         '''删除提醒或任务

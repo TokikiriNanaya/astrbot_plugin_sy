@@ -399,6 +399,127 @@ class ReminderScheduler:
         # daily 或未知类型
         return self._reminder_callback, {}
     
+    async def is_due_on(self, spec, dt: datetime.datetime, anchor: datetime.datetime) -> bool:
+        """判断重复规则 spec 在日期时间 dt 是否【实际触发】
+
+        与调度回调共用同一套判断逻辑（nth/last_day 的日期数学、workday/holiday 的节假日查询），
+        用于精确计算下次真实触发时间。
+
+        Args:
+            spec: 解析后的重复规则
+            dt: 待判断的日期时间
+            anchor: 锚点时间（提醒首次设置的 datetime），用于 weekly/monthly/yearly 的周期约束
+        """
+        # 周期约束（锚点）：仅对"固定日期"型规则生效（如每周三、每月31号、每年2月29）。
+        # nth（每月第n个周几）/last_day（每月最后一天）自身按周期计算，不依赖锚点日期
+        if spec.kind not in ("nth", "last_day"):
+            if spec.period == "weekly" and dt.weekday() != anchor.weekday():
+                return False
+            if spec.period == "monthly" and dt.day != anchor.day:
+                return False
+            if spec.period == "yearly" and (dt.month != anchor.month or dt.day != anchor.day):
+                return False
+        # 规则约束
+        if spec.kind == "nth":
+            return dt.weekday() == spec.weekday and (dt.day - 1) // 7 == spec.nth - 1
+        if spec.kind == "last_day":
+            return (dt + datetime.timedelta(days=1)).month != dt.month
+        if spec.kind == "workday":
+            return await self.holiday_manager.is_workday(dt)
+        if spec.kind == "holiday":
+            return await self.holiday_manager.is_holiday(dt)
+        # normal 类型：由 cron 直接执行，视为始终触发
+        return True
+    
+    async def compute_next_run_time(self, reminder: dict):
+        """计算条目下一次【实际触发】的时间
+
+        对"粗触发+精判断"类型（nth / last_day / workday / holiday），逐日迭代找出
+        第一个满足触发条件且尚未到来的时刻，避免直接显示 cron 候选触发点（如 monthly_last
+        的 25 号）造成误导；普通类型直接返回调度器 job 的 next_run_time。
+
+        Returns:
+            datetime.datetime 或 None（无法解析或 400 天内不会触发时返回 None）
+        """
+        try:
+            spec = RepeatParser.parse(reminder.get("repeat", "none"))
+            now = datetime.datetime.now()
+            anchor = datetime.datetime.strptime(reminder["datetime"], "%Y-%m-%d %H:%M")
+        except (ValueError, KeyError, TypeError):
+            return None
+        
+        # 复杂类型：从今天起逐日迭代，找第一个实际触发且时间在未来的时刻（上限 400 天）
+        if spec.kind in ("nth", "last_day", "workday", "holiday"):
+            d = now.date()
+            for _ in range(400):
+                candidate = datetime.datetime.combine(d, anchor.time())
+                if candidate > now and await self.is_due_on(spec, candidate, anchor):
+                    return candidate
+                d += datetime.timedelta(days=1)
+            return None
+        
+        # 普通类型：直接使用调度器 job 的下次触发时间
+        job_id = reminder.get("job_id")
+        if job_id:
+            try:
+                job = self.scheduler.get_job(job_id)
+                if job and job.next_run_time:
+                    return job.next_run_time
+            except Exception:
+                pass
+        return None
+    
+    async def compute_next_n_run_times(self, reminder: dict, count: int = 5):
+        """计算条目接下来 count 次【实际】触发时间
+
+        复杂类型（nth / last_day / workday / holiday）：逐日扫描，用 is_due_on 过滤出
+        真实触发日；普通类型（daily/weekly/monthly/yearly/一次性）：直接调用 job.trigger
+        的 get_next_fire_time 连续推算（由 APScheduler 负责 31 号跨月、2月29 等边界）。
+
+        Returns:
+            List[datetime.datetime]，可能少于 count（一次性任务只有 1 次）
+        """
+        try:
+            spec = RepeatParser.parse(reminder.get("repeat", "none"))
+            now = datetime.datetime.now()
+            anchor = datetime.datetime.strptime(reminder["datetime"], "%Y-%m-%d %H:%M")
+        except (ValueError, KeyError, TypeError):
+            return []
+        
+        times = []
+        if spec.kind in ("nth", "last_day", "workday", "holiday"):
+            # 复杂类型：从今天起逐日扫描（上限 4000 天，足够覆盖 400 次年度任务）
+            d = now.date()
+            scanned = 0
+            while len(times) < count and scanned < 4000:
+                candidate = datetime.datetime.combine(d, anchor.time())
+                if candidate > now and await self.is_due_on(spec, candidate, anchor):
+                    times.append(candidate)
+                d += datetime.timedelta(days=1)
+                scanned += 1
+            return times
+        
+        # 普通类型：用 job 的触发器连续推算
+        # 注意 get_next_fire_time(previous, now) 返回 previous 之后的触发点，
+        # 因此首轮传 previous=None 才能拿到"下一次"（=job.next_run_time）
+        job_id = reminder.get("job_id")
+        if not job_id:
+            return []
+        try:
+            job = self.scheduler.get_job(job_id)
+        except Exception:
+            job = None
+        if not job or not getattr(job, "trigger", None):
+            return []
+        prev = None
+        while len(times) < count:
+            nxt = job.trigger.get_next_fire_time(prev, now)
+            if not nxt:
+                break
+            times.append(nxt)
+            prev = nxt
+        return times
+    
     def add_expire_job(self, msg_origin, reminder, expire_dt, reminder_index):
         '''添加过期删除任务
         

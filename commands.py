@@ -1,7 +1,7 @@
 from astrbot.api.event import AstrMessageEvent
 from astrbot.api import logger
 from .utils import save_reminder_data, check_permission_and_return_error
-from .command_utils import UnifiedCommandProcessor, ListGenerator
+from .command_utils import UnifiedCommandProcessor, ListGenerator, collect_next_run_times
 import functools
 
 def check_permission(func):
@@ -49,32 +49,72 @@ class ReminderCommands:
             yield event.plain_result("当前没有设置任何提醒或任务。")
             return
             
-        # 查询每个条目的下次触发时间（来自 APScheduler job）
-        next_times = self._collect_next_run_times(reminders)
+        # 查询每个条目的下次实际触发时间（复杂类型精确计算，避免显示 cron 候选点造成误导）
+        next_times = await collect_next_run_times(self.scheduler_manager, reminders)
             
         # 直接使用 ListGenerator 生成列表字符串，不再调用 LLM
         list_str = ListGenerator.generate_list_string(reminders, next_times)
         
         # 添加删除提示
         list_str += "\n\n使用 /rmd rm <序号> 删除提醒、任务或指令任务"
+        list_str += "\n使用 /rmd next <序号> [数量] 查看接下来多次触发时间"
         
         yield event.plain_result(list_str)
 
-    def _collect_next_run_times(self, reminders) -> dict:
-        """收集每个条目的下次触发时间（1-based 序号 → 时间字符串或 None）"""
-        next_times = {}
-        for idx, r in enumerate(reminders, start=1):
-            nxt = None
-            job_id = r.get("job_id")
-            if job_id:
-                try:
-                    job = self.scheduler_manager.scheduler.get_job(job_id)
-                    if job and job.next_run_time:
-                        nxt = job.next_run_time.strftime("%Y-%m-%d %H:%M")
-                except Exception:
-                    pass
-            next_times[idx] = nxt
-        return next_times
+    @check_permission
+    async def next_triggers(self, event: AstrMessageEvent, index: int, count: int = 5):
+        '''查看指定提醒或任务的接下来多次触发时间
+        
+        Args:
+            index(int): 提醒或任务的序号
+            count(int): 展示的触发次数，默认5次，范围1-20
+        '''
+        if count < 1 or count > 20:
+            yield event.plain_result("次数需在 1-20 之间。")
+            return
+        
+        # 获取用户ID，用于会话隔离
+        creator_id = event.get_sender_id()
+        
+        # 获取会话ID
+        raw_msg_origin = event.unified_msg_origin
+        if self.unique_session:
+            # 使用会话隔离
+            msg_origin = self.tools.get_session_id(raw_msg_origin, creator_id)
+        else:
+            msg_origin = raw_msg_origin
+            
+        # 使用兼容性处理器获取提醒列表
+        reminders = self.star.compatibility_handler.get_reminders(msg_origin)
+        if not reminders:
+            yield event.plain_result("没有设置任何提醒或任务。")
+            return
+            
+        if index < 1 or index > len(reminders):
+            yield event.plain_result("序号无效。")
+            return
+        
+        reminder = reminders[index - 1]
+        
+        # 计算接下来多次真实触发时间
+        times = await self.scheduler_manager.compute_next_n_run_times(reminder, count)
+        
+        if not times:
+            yield event.plain_result("该提醒或任务没有可预测的触发时间（可能已过期）。")
+            return
+        
+        repeat_info = ListGenerator._get_repeat_description(reminder.get("repeat", "none"))
+        if reminder.get("is_command_task", False):
+            item_type = "指令任务"
+        elif reminder.get("is_task", False):
+            item_type = "任务"
+        else:
+            item_type = "提醒"
+        
+        lines = [f"「{reminder['text']}」[{item_type} · {repeat_info}] 接下来 {len(times)} 次触发："]
+        for i, t in enumerate(times, start=1):
+            lines.append(f"{i}. {t.strftime('%Y-%m-%d %H:%M')}")
+        yield event.plain_result("\n".join(lines))
 
     @check_permission
     async def remove_reminder(self, event: AstrMessageEvent, index: int):
@@ -253,6 +293,7 @@ class ReminderCommands:
 
 3. 查看提醒和任务：
    /rmd ls - 列出所有提醒和任务
+   /rmd next <序号> [数量] - 查看某个提醒或任务接下来多次触发时间（默认5次，最多20次）
 
 4. 删除提醒或任务：
    /rmd rm <序号> - 删除指定提醒或任务，注意任务序号是提醒序号继承，比如提醒有两个，任务1的序号就是3（llm会自动重编号）
@@ -603,8 +644,8 @@ class ReminderCommands:
             yield event.plain_result(f"群聊 {group_id} 中没有设置任何提醒或任务。")
             return
             
-        # 查询每个条目的下次触发时间（来自 APScheduler job）
-        next_times = self._collect_next_run_times(reminders)
+        # 查询每个条目的下次实际触发时间（复杂类型精确计算，避免显示 cron 候选点造成误导）
+        next_times = await collect_next_run_times(self.scheduler_manager, reminders)
             
         # 直接使用 ListGenerator 生成列表字符串，不再调用 LLM
         list_str = ListGenerator.generate_list_string(reminders, next_times)

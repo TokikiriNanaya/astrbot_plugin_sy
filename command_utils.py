@@ -890,6 +890,8 @@ class ListGenerator:
         """
         生成带连续序号的提醒和任务列表字符串，包含重复情况
 
+        不再显示时间锚点（内部基准，对用户无意义），只显示重复描述与实际下次触发时间。
+
         Args:
             reminders: 提醒和任务列表
             next_times: 可选，{序号(1-based): 下次触发时间字符串或None}，
@@ -913,7 +915,7 @@ class ListGenerator:
                 repeat_info = ListGenerator._get_repeat_description(r.get("repeat", "none"))
                 expire_info = ListGenerator._get_expire_description(r.get("expire_datetime"))
                 next_info = ListGenerator._get_next_info(next_times, current_index)
-                all_items_str.append(f"{current_index}. {r['text']} (时间: {r['datetime']}) [{repeat_info}]{expire_info}{next_info}")
+                all_items_str.append(f"{current_index}. {r['text']} [{repeat_info}]{expire_info}{next_info}")
                 current_index += 1
 
         if tasks_list:
@@ -922,7 +924,7 @@ class ListGenerator:
                 repeat_info = ListGenerator._get_repeat_description(r.get("repeat", "none"))
                 expire_info = ListGenerator._get_expire_description(r.get("expire_datetime"))
                 next_info = ListGenerator._get_next_info(next_times, current_index)
-                all_items_str.append(f"{current_index}. {r['text']} (时间: {r['datetime']}) [{repeat_info}]{expire_info}{next_info}")
+                all_items_str.append(f"{current_index}. {r['text']} [{repeat_info}]{expire_info}{next_info}")
                 current_index += 1
 
         if command_tasks_list:
@@ -932,7 +934,7 @@ class ListGenerator:
                 repeat_info = ListGenerator._get_repeat_description(r.get("repeat", "none"))
                 expire_info = ListGenerator._get_expire_description(r.get("expire_datetime"))
                 next_info = ListGenerator._get_next_info(next_times, current_index)
-                all_items_str.append(f"{current_index}. {command_text} (时间: {r['datetime']}) [{repeat_info}]{expire_info}{next_info}")
+                all_items_str.append(f"{current_index}. {command_text} [{repeat_info}]{expire_info}{next_info}")
                 current_index += 1
         
         return "\n".join(all_items_str)
@@ -969,3 +971,22 @@ class ListGenerator:
             return ""
         
         return f" ⏰过期: {expire_datetime}"
+
+
+async def collect_next_run_times(scheduler_manager, reminders: List[Dict[str, Any]]) -> Dict[int, Optional[str]]:
+    """收集每个条目的下次【实际】触发时间（1-based 序号 → 时间字符串或 None）
+
+    复用 scheduler 的真实触发时间计算（复杂类型精确计算，普通类型取 job.next_run_time），
+    供 /rmd ls、/rmdg ls 与 LLM list 工具共用，保证各入口显示一致。
+    """
+    next_times: Dict[int, Optional[str]] = {}
+    for idx, r in enumerate(reminders, start=1):
+        nxt = None
+        try:
+            dt = await scheduler_manager.compute_next_run_time(r)
+            if dt:
+                nxt = dt.strftime("%Y-%m-%d %H:%M")
+        except Exception:
+            pass
+        next_times[idx] = nxt
+    return next_times

@@ -586,8 +586,9 @@ class ReminderTools:
             
             reminders = self.star.compatibility_handler.get_reminders(msg_origin)
             
-            from .command_utils import ListGenerator
-            return ListGenerator.generate_list_string(reminders)
+            from .command_utils import ListGenerator, collect_next_run_times
+            next_times = await collect_next_run_times(self.scheduler_manager, reminders)
+            return ListGenerator.generate_list_string(reminders, next_times)
             
         except Exception as e:
             return f"列出提醒或任务时出错：{str(e)}"
