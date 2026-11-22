@@ -241,14 +241,20 @@ class ReminderScheduler:
         else:
             logger.info(f"今天不是法定节假日，跳过执行提醒: {reminder['text']}")
     
-    async def _check_and_execute_nth(self, unified_msg_origin: str, reminder: dict, nth: int, weekday: int):
-        '''每月第 n 个星期几触发（cron 已按星期几粗触发，这里只判断序号）'''
+    async def _check_and_execute_nth(self, unified_msg_origin: str, reminder: dict, nth: int, weekday: int, offset: int = 0):
+        '''每月第 n 个星期几触发（可带偏移，如前一天/后一天）
+
+        cron 已按"目标星期几 + 偏移"粗触发，这里反推目标星期几那天，判断是否为本月第 n 个。
+        反推方式天然处理跨月边界（如"第1个周一的前一天"落在上个月月末）。
+        '''
         today = datetime.datetime.now()
-        if (today.day - 1) // 7 == nth - 1:
-            logger.info(f"确认今天是本月第{nth}个周{weekday+1}，执行提醒: {reminder['text']}")
+        anchor_date = today.date() - datetime.timedelta(days=offset)
+        if anchor_date.weekday() == weekday and (anchor_date.day - 1) // 7 == nth - 1:
+            offset_desc = f"（偏移{offset:+d}天）" if offset else ""
+            logger.info(f"确认今天是本月第{nth}个周{weekday+1}{offset_desc}，执行提醒: {reminder['text']}")
             await self._reminder_callback(unified_msg_origin, reminder)
         else:
-            logger.info(f"今天不是本月第{nth}个周{weekday+1}，跳过执行提醒: {reminder['text']}")
+            logger.info(f"今天不是本月第{nth}个周{weekday+1}的触发日，跳过执行提醒: {reminder['text']}")
     
     async def _check_and_execute_last_day(self, unified_msg_origin: str, reminder: dict):
         '''每月最后一天触发'''
@@ -383,9 +389,11 @@ class ReminderScheduler:
             # 仅法定节假日执行（节假日判断在回调内完成）
             return self._check_and_execute_holiday, {}
         if spec.kind == "nth":
-            # 每月第 n 个星期几：cron 按星期几粗触发，回调内判断序号
-            callback = functools.partial(self._check_and_execute_nth, nth=spec.nth, weekday=spec.weekday)
-            return callback, {"day_of_week": spec.weekday}
+            # 每月第 n 个星期几（可带偏移）：cron 按"目标星期几 + 偏移"粗触发，
+            # 回调内反推目标星期几那天，判断是否为第 n 个
+            offset = getattr(spec, "offset", 0)
+            callback = functools.partial(self._check_and_execute_nth, nth=spec.nth, weekday=spec.weekday, offset=offset)
+            return callback, {"day_of_week": (spec.weekday + offset) % 7}
         if spec.kind == "last_day":
             # 每月最后一天：cron 只在 25-31 号触发，回调内判断是否最后一天
             return self._check_and_execute_last_day, {"day": "25-31"}
@@ -421,7 +429,11 @@ class ReminderScheduler:
                 return False
         # 规则约束
         if spec.kind == "nth":
-            return dt.weekday() == spec.weekday and (dt.day - 1) // 7 == spec.nth - 1
+            # 候选触发日 dt 减去偏移，反推目标星期几那天，判断是否为本月第 n 个
+            # （反推后可能在相邻月份，但不影响"第n个"的判断，天然处理跨月边界）
+            offset = getattr(spec, "offset", 0)
+            anchor_date = dt.date() - datetime.timedelta(days=offset)
+            return anchor_date.weekday() == spec.weekday and (anchor_date.day - 1) // 7 == spec.nth - 1
         if spec.kind == "last_day":
             return (dt + datetime.timedelta(days=1)).month != dt.month
         if spec.kind == "workday":

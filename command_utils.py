@@ -226,7 +226,7 @@ class ParameterValidator:
 
         # 验证重复类型（支持扩展：monthly_nth_<n>_<weekday>、monthly_last）
         if repeat and repeat.lower() != "none" and RepeatParser.parse(repeat).period == "none":
-            return False, "重复类型错误，可选值：daily,weekly,monthly,yearly,none，复杂类型如 monthly_nth_4_sat（每月第4个周六，n只能是1-5）、monthly_last（每月最后一天）", None, None, None
+            return False, "重复类型错误，可选值：daily,weekly,monthly,yearly,none，复杂类型如 monthly_nth_4_sat（每月第4个周六，n只能是1-5）、monthly_nth_4_sat_prev（其前一天，偏移N为1-7）、monthly_last（每月最后一天）", None, None, None
             
         # 验证节假日类型
         if holiday_type and holiday_type.lower() not in ParameterValidator.HOLIDAY_TYPES:
@@ -286,11 +286,14 @@ class RepeatSpec:
         kind: 规则种类 normal / workday / holiday / nth / last_day
         nth: kind=nth 时，第几个（1-5）
         weekday: kind=nth 时，星期几（0-6，周一为0）
+        offset: kind=nth 时，相对该星期几的天数偏移（-7~7，0 表示当天）。
+                例如 -1 表示前一天、+1 表示后一天；触发日 = 第n个weekday + offset 天
     """
     period: str = "none"
     kind: str = "normal"
     nth: Optional[int] = None
     weekday: Optional[int] = None
+    offset: int = 0
 
 
 class RepeatParser:
@@ -301,6 +304,36 @@ class RepeatParser:
         "fri": 4, "sat": 5, "sun": 6,
     }
     WEEK_NAMES = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+    # 偏移别名：前一天/后一天，以及前/后 N 天的中文写法
+    OFFSET_ALIAS = {
+        "prev": -1, "previous": -1, "before": -1, "前": -1, "前一天": -1,
+        "next": 1, "following": 1, "after": 1, "后": 1, "后一天": 1,
+    }
+
+    @classmethod
+    def _parse_offset(cls, offset_str: Optional[str]) -> Optional[int]:
+        """解析偏移后缀，返回 -7~7 的整数；无效返回 None
+
+        支持：prev/before/-1（前一天）、next/after/+1（后一天）、-2/+2（前/后两天）、
+        中文 前/后/前一天/后一天/前2天/后2天
+        """
+        if not offset_str:
+            return 0
+        o = offset_str.strip().lower()
+        if o in cls.OFFSET_ALIAS:
+            return cls.OFFSET_ALIAS[o]
+        # 数字偏移：-1 / +1 / -2 / 2 / 前2天 / 后3天
+        m = re.fullmatch(r"([+-]?)(\d{1,2})(?:天|d)?", o)
+        if m:
+            num = int(m.group(2))
+            if 1 <= num <= 7:
+                return -num if m.group(1) == "-" else num
+        m = re.fullmatch(r"(前|后)(\d{1,2})天?", o)
+        if m:
+            num = int(m.group(2))
+            if 1 <= num <= 7:
+                return -num if m.group(1) == "前" else num
+        return None
 
     @classmethod
     def parse(cls, repeat: Optional[str]) -> RepeatSpec:
@@ -310,18 +343,24 @@ class RepeatParser:
         - 基础：none / daily / weekly / monthly / yearly
         - 节假日：daily_workday / daily_holiday / weekly_workday 等
         - 复杂：monthly_nth_<n>_<weekday>（如 monthly_nth_4_sat）、monthly_last
+        - 偏移：monthly_nth_<n>_<weekday>_<offset>，如 monthly_nth_4_sat_prev（前一天）、
+                monthly_nth_4_sat_next（后一天）、monthly_nth_4_sat_-2（前两天）
         - 宽容别名：monthly_4th_sat / 4th_sat / last_day 等
         """
         if not repeat:
             return RepeatSpec()
         r = repeat.strip().lower()
 
-        # 每月第 n 个周几：monthly_nth_4_sat / monthly_4th_sat / nth_4_sat / 4th_sat
-        m = re.match(r"(?:monthly_)?(?:nth_)?(\d{1,2})(?:st|nd|rd|th)?_([a-z]+)", r)
+        # 每月第 n 个周几（可带偏移）：monthly_nth_4_sat[_prev/_next/_-2]
+        m = re.match(r"(?:monthly_)?(?:nth_)?(\d{1,2})(?:st|nd|rd|th)?_([a-z]+)(?:_([+\-\w\u4e00-\u9fa5]+))?", r)
         if m and m.group(2) in cls.WEEK_ALIAS:
             nth = int(m.group(1))
             if 1 <= nth <= 5:
-                return RepeatSpec("monthly", "nth", nth, cls.WEEK_ALIAS[m.group(2)])
+                offset = cls._parse_offset(m.group(3))
+                if offset is None:
+                    logger.warning(f"重复类型 {repeat!r} 的偏移量无效，回退为一次性")
+                    return RepeatSpec()
+                return RepeatSpec("monthly", "nth", nth, cls.WEEK_ALIAS[m.group(2)], offset)
             # n 超出 1-5 时任何月份都不可能存在（如"第6个周六"），回退为一次性，
             # 由上层校验（ParameterValidator）明确报错，避免静默创建永不触发的任务
             logger.warning(f"重复类型 {repeat!r} 的第 {nth} 个周几超出合法范围 1-5")
@@ -367,7 +406,17 @@ class RepeatParser:
                 "yearly": "每年的这一天，仅法定节假日触发",
             }.get(spec.period, "仅法定节假日触发")
         if spec.kind == "nth" and spec.nth is not None and spec.weekday is not None:
-            return f"每月第{spec.nth}个{cls.WEEK_NAMES[spec.weekday]}"
+            desc = f"每月第{spec.nth}个{cls.WEEK_NAMES[spec.weekday]}"
+            offset = getattr(spec, "offset", 0)
+            if offset == -1:
+                return desc + "前一天"
+            if offset == 1:
+                return desc + "后一天"
+            if offset < 0:
+                return desc + f"前{-offset}天"
+            if offset > 0:
+                return desc + f"后{offset}天"
+            return desc
         if spec.kind == "last_day":
             return "每月最后一天"
         return base

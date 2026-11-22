@@ -238,7 +238,7 @@
 
 ## 作者
 
-- 作者：kjqwdw
+- 作者：Kiriya
 - 版本：v1.4.2
 
 ## 更新日志
@@ -258,4 +258,4 @@
 ## 问题反馈
 
 如有问题或建议，请访问以下地址反馈：
-[反馈](https://github.com/kjqwer/astrbot_plugin_sy/issues)
+[反馈](https://github.com/TokikiriNanaya/astrbot_plugin_sy/issues)

@@ -12,7 +12,7 @@ from .tools import ReminderTools
 from .commands import ReminderCommands
 from .qq_id_cache import init_qq_id_cache
 
-@register("ai_reminder", "kjqwdw", "智能定时任务，输入/rmd help查看帮助", "1.4.3")
+@register("ai_reminder", "Kiriya", "智能定时任务，输入/rmd help查看帮助", "1.4.3")
 class SmartReminder(Star):
     def __init__(self, context: Context, config: AstrBotConfig | None = None):
         super().__init__(context)
@@ -140,6 +140,7 @@ class SmartReminder(Star):
                 - daily(每天)，weekly(每周)，monthly(每月)，yearly(每年)
                 - daily_workday(每个工作日)，daily_holiday(每个法定节假日)
                 - monthly_nth_<n>_<weekday>：每月第n个星期几，n为1-5，weekday为mon/tue/wed/thu/fri/sat/sun，例如 monthly_nth_4_sat 表示每月第4个周六
+                - 偏移写法：在末尾加 _prev(前一天)/_next(后一天)/_-N(前N天)/_+N(后N天)，例如 monthly_nth_4_sat_prev 表示每月第4个周六的前一天，monthly_nth_1_mon_next 表示每月第1个周一的后一天，偏移N为1-7
                 - monthly_last：每月最后一天
                 如果用户要求的重复方式不在这些选项中，请直接告知用户暂不支持该重复方式，不要用其他类型代替。
             holiday_type(string): 可选，节假日类型：workday(仅工作日执行)，holiday(仅法定节假日执行)

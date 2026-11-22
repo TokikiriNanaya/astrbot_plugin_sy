@@ -322,6 +322,7 @@ class ReminderCommands:
    - monthly: 每月重复
    - yearly: 每年重复
    - monthly_nth_4_sat: 每月第4个周六（n可换1-5，sat可换mon/tue/wed/thu/fri/sat/sun）
+   - 偏移写法：末尾加 _prev(前一天)/_next(后一天)/_-N(前N天)/_+N(后N天)，如 monthly_nth_4_sat_prev（每月第4个周六前一天）、monthly_nth_1_mon_next（每月第1个周一后一天），N为1-7
    - monthly_last: 每月最后一天
    注：每月固定日期（如每月31号）在当月不存在该日期的月份会自动跳过（如2月）
 
@@ -592,6 +593,7 @@ class ReminderCommands:
    - monthly: 每月重复
    - yearly: 每年重复
    - monthly_nth_4_sat: 每月第4个周六（n可换1-5，sat可换mon/tue/wed/thu/fri/sat/sun）
+   - 偏移写法：末尾加 _prev(前一天)/_next(后一天)/_-N(前N天)/_+N(后N天)，如 monthly_nth_4_sat_prev（每月第4个周六前一天）、monthly_nth_1_mon_next（每月第1个周一后一天），N为1-7
    - monthly_last: 每月最后一天
    注：每月固定日期（如每月31号）在当月不存在该日期的月份会自动跳过（如2月）
 
