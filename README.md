@@ -1,5 +1,7 @@
 # AI智能定时任务插件
 
+> **关于本项目**：原仓库为 [kjqwer/astrbot_plugin_sy](https://github.com/kjqwer/astrbot_plugin_sy)（原作者 kjqwdw）。因源仓库作者已删库，本仓库为存档版本，由本人维护，仅供个人使用。
+
 这是一个为AstrBot开发的智能定时任务插件，它可以帮助用户设置智能化的定时提醒和自动执行任务，并支持与AI进行自然语言交互。
 
 ## 功能特点
